@@ -183,18 +183,6 @@ pub trait CCRn<C>: Steal {
     /// Switch the capture input between GND and VCC (CCIS bit 0), for a software capture (SLAU445I
     /// 13.2.4.1.1, p. 376; 14.2.4.1.1, p. 399)
     fn toggle_ccis_low_bit(&self);
-    /// Set when the compare latch loads (Timer_B CLLD: 0 = at once, 1 = when the timer counts to 0,
-    /// 2 = also when it counts to the top in up/down mode, 3 = when it counts to the old latch value).
-    /// Timer_A has no compare latch (SLAU445I Table 14-2, p. 400; SLAU445I Table 14-8, p. 411; SLAU445I
-    /// 14.1.1, p. 391). In up mode 1 and 2 load at once on the MSP430FR2x5x and MSP430FR247x (SLAZ695J
-    /// TB25, p. 11; SLAZ726B TB25, p. 8).
-    ///
-    /// A Timer_A always loads TAxCCRn at once, as CLLD = 0 does, so on a Timer_A this does nothing. That lets
-    /// code that is generic over both timers, such as PWM, use it.
-    fn set_clld(&self, clld: u8);
-    /// When the compare latch loads, see [`CCRn::set_clld`]. 0 on a Timer_A, which has no compare latch
-    /// (SLAU445I 14.1.1, p. 391).
-    fn clld_rd(&self) -> u8;
 }
 
 // The capture/compare registers TAxCCR0 to TAxCCR6 and TBxCCR0 to TBxCCR6 (SLAU445I Table 13-3, p. 383;
@@ -240,8 +228,8 @@ macro_rules! timer_stopped {
 }
 pub(crate) use timer_stopped;
 
-// Implements `CCRn` for one capture/compare block. The methods that differ between Timer_A and Timer_B
-// (`set_ccrn`, `set_clld` and `clld_rd`) are passed in as `$specific` by `timer_a_impl!` and `timer_b_impl!`.
+// Implements `CCRn` for one capture/compare block. `set_ccrn`, which differs between Timer_A and Timer_B, is
+// passed in as `$specific` by `timer_a_impl!` and `timer_b_impl!`.
 macro_rules! ccrn_impl {
     ($TBx:ident, $tbxctl:ident, $CCRn:ident, $tbxcctln:ident, $tbxccrn:ident, { $($specific:tt)* }) => {
         impl CCRn<$CCRn> for $TBx {

@@ -11,6 +11,18 @@ pub trait TimerBBase: TimerBase {
     fn set_tbclgrp(&self, tbclgrp: u8);
 }
 
+/// The compare latch of a Timer_B capture/compare register, which Timer_A lacks (SLAU445I 14.1.1, p. 391)
+#[allow(dead_code)] // For PWM on Timer_B, which buffers its duty cycle writes in the compare latch
+pub trait CompareLatch<C>: CCRn<C> {
+    /// Set when the compare latch loads (CLLD: 0 = at once, 1 = when the timer counts to 0, 2 = also when
+    /// it counts to the top in up/down mode, 3 = when it counts to the old latch value; SLAU445I
+    /// Table 14-2, p. 400; SLAU445I Table 14-8, p. 411). In up mode 1 and 2 load at once on the
+    /// MSP430FR2x5x and MSP430FR247x (SLAZ695J TB25, p. 11; SLAZ726B TB25, p. 8).
+    fn set_clld(&self, clld: u8);
+    /// When the compare latch loads, see [`CompareLatch::set_clld`]
+    fn clld_rd(&self) -> u8;
+}
+
 // Timer_B adds the compare latches (CLLD) and the counter length (CNTL) to the shared features
 // (SLAU445I 14.1.1, p. 391). Timer_B is on the MSP430FR2x5x (SLASEC4D 6.10.9, p. 73) and the MSP430FR247x
 // (SLASEO7C Table 9-15, p. 59).
@@ -41,23 +53,27 @@ macro_rules! timer_b_impl {
 
         impl $crate::timer::TimerB for $TBx {}
 
-        $($crate::hw_traits::timer_base::ccrn_impl!($TBx, $tbxctl, $CCRn, $tbxcctln, $tbxccrn, {
-            // TBxCCRn (SLAU445I Table 14-9, p. 413). Unlike Timer_A the timer keeps running: new values are
-            // buffered in the compare latches (SLAU445I 14.2.4.2.1, p. 400).
-            #[inline(always)]
-            fn set_ccrn(&self, count: u16) {
-                self.$tbxccrn().write(|w| unsafe { w.bits(count) });
-            }
+        $(
+            $crate::hw_traits::timer_base::ccrn_impl!($TBx, $tbxctl, $CCRn, $tbxcctln, $tbxccrn, {
+                // TBxCCRn (SLAU445I Table 14-9, p. 413). Unlike Timer_A the timer keeps running: new values
+                // are buffered in the compare latches (SLAU445I 14.2.4.2.1, p. 400).
+                #[inline(always)]
+                fn set_ccrn(&self, count: u16) {
+                    self.$tbxccrn().write(|w| unsafe { w.bits(count) });
+                }
+            });
 
-            // CLLD in TBxCCTLn (SLAU445I Table 14-8, p. 411)
-            #[inline(always)]
-            fn set_clld(&self, clld: u8) {
-                self.$tbxcctln().modify(|_, w| unsafe { w.clld().bits(clld) });
-            }
+            impl $crate::hw_traits::timer_b::CompareLatch<$CCRn> for $TBx {
+                // CLLD in TBxCCTLn (SLAU445I Table 14-8, p. 411)
+                #[inline(always)]
+                fn set_clld(&self, clld: u8) {
+                    self.$tbxcctln().modify(|_, w| unsafe { w.clld().bits(clld) });
+                }
 
-            #[inline(always)]
-            fn clld_rd(&self) -> u8 { self.$tbxcctln().read().clld().bits() }
-        });)*
+                #[inline(always)]
+                fn clld_rd(&self) -> u8 { self.$tbxcctln().read().clld().bits() }
+            }
+        )*
     };
 }
 #[allow(unused_imports)]

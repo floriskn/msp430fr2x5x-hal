@@ -3,7 +3,7 @@ pub use crate::hw_traits::timer_base::*;
 
 // Timer_A has no features beyond the shared ones that the HAL uses (its SCCI bit, which Timer_B lacks,
 // goes unused: SLAU445I 14.1.1, p. 391). Its capture/compare registers aren't buffered, so it differs from
-// Timer_B in `set_ccrn`, `set_clld` and `clld_rd`. The MSP430FR2x5x has no Timer_A, only Timer0_B3 to
+// Timer_B in `set_ccrn` and has no `CompareLatch`. The MSP430FR2x5x has no Timer_A, only Timer0_B3 to
 // Timer3_B7 (SLASEC4D 6.10.9, p. 73).
 #[allow(unused_macros)] // Not every device has a Timer_A
 macro_rules! timer_a_impl {
@@ -25,13 +25,6 @@ macro_rules! timer_a_impl {
                     self.$taxccrn().write(|w| unsafe { w.bits(count) })
                 });
             }
-
-            // No compare latch: TAxCCRn loads at once, as CLLD = 0 on a Timer_B (SLAU445I 14.1.1, p. 391)
-            #[inline(always)]
-            fn set_clld(&self, _clld: u8) {}
-
-            #[inline(always)]
-            fn clld_rd(&self) -> u8 { 0 }
         });)*
     };
 }
