@@ -22,8 +22,7 @@ macro_rules! timer_b_impl {
         $([$CCRn:ident, $tbxcctln:ident, $tbxccrn:ident]),* // CCR registers
     ) => {
         $crate::hw_traits::timer_base::timer_base_impl!(
-            B, $TBx, $tbx, $tbxctl, $tbxex, $tbxiv, $tbxr, $txclr, $txifg, $txidex, $txie, $txssel,
-            $([$CCRn, $tbxcctln, $tbxccrn]),*
+            $TBx, $tbxctl, $tbxex, $tbxiv, $tbxr, $txclr, $txifg, $txidex, $txie, $txssel
         );
 
         impl $crate::hw_traits::timer_b::TimerBBase for $TBx {
@@ -39,6 +38,26 @@ macro_rules! timer_b_impl {
                 self.$tbxctl().modify(|_, w| unsafe { w.tbclgrp().bits(tbclgrp) });
             }
         }
+
+        impl $crate::timer::TimerB for $TBx {}
+
+        $($crate::hw_traits::timer_base::ccrn_impl!($TBx, $tbxctl, $CCRn, $tbxcctln, $tbxccrn, {
+            // TBxCCRn (SLAU445I Table 14-9, p. 413). Unlike Timer_A the timer keeps running: new values are
+            // buffered in the compare latches (SLAU445I 14.2.4.2.1, p. 400).
+            #[inline(always)]
+            fn set_ccrn(&self, count: u16) {
+                self.$tbxccrn().write(|w| unsafe { w.bits(count) });
+            }
+
+            // CLLD in TBxCCTLn (SLAU445I Table 14-8, p. 411)
+            #[inline(always)]
+            fn set_clld(&self, clld: u8) {
+                self.$tbxcctln().modify(|_, w| unsafe { w.clld().bits(clld) });
+            }
+
+            #[inline(always)]
+            fn clld_rd(&self) -> u8 { self.$tbxcctln().read().clld().bits() }
+        });)*
     };
 }
 #[allow(unused_imports)]

@@ -188,6 +188,9 @@ pub trait CCRn<C>: Steal {
     /// Timer_A has no compare latch (SLAU445I Table 14-2, p. 400; SLAU445I Table 14-8, p. 411; SLAU445I
     /// 14.1.1, p. 391). In up mode 1 and 2 load at once on the MSP430FR2x5x and MSP430FR247x (SLAZ695J
     /// TB25, p. 11; SLAZ726B TB25, p. 8).
+    ///
+    /// A Timer_A always loads TAxCCRn at once, as CLLD = 0 does, so on a Timer_A this does nothing. That lets
+    /// code that is generic over both timers, such as PWM, use it.
     fn set_clld(&self, clld: u8);
     /// When the compare latch loads, see [`CCRn::set_clld`]. 0 on a Timer_A, which has no compare latch
     /// (SLAU445I 14.1.1, p. 391).
@@ -210,23 +213,6 @@ pub struct CCR4;
 pub struct CCR5;
 /// Label for capture-compare register 6
 pub struct CCR6;
-
-// Write a Timer_B-only field, or nothing for Timer_A: CLLD in TBxCCTLn (SLAU445I Table 14-8, p. 411), which
-// Timer_A lacks (SLAU445I 14.1.1, p. 391)
-macro_rules! timer_b_field {
-    (A, $reg:expr, $field:ident, $value:expr) => { let _ = $value; };
-    (B, $reg:expr, $field:ident, $value:expr) => {
-        $reg.modify(|_, w| unsafe { w.$field().bits($value) });
-    };
-}
-pub(crate) use timer_b_field;
-
-// Read a Timer_B-only field, or 0 for Timer_A, which lacks it
-macro_rules! timer_b_read {
-    (A, $value:expr) => { 0 };
-    (B, $value:expr) => { $value };
-}
-pub(crate) use timer_b_read;
 
 // Run `$body` with the timer stopped (MC = 0) and its mode set back afterwards. The user's guide lists
 // OUTMOD among the controls "designed not to be dynamically updated while the timer is running", to be
@@ -254,34 +240,12 @@ macro_rules! timer_stopped {
 }
 pub(crate) use timer_stopped;
 
-// Run `$body` with a Timer_A stopped, as `timer_stopped`; a Timer_B runs it as it is. For Timer_A "In
-// Compare mode, the timer should be stopped by writing the MC bits to zero (MC = 0) before writing new data
-// to TAxCCRn" (SLAU445I 13.2.4.2, p. 376). A Timer_B buffers new TBxCCRn values in its compare latches
-// instead (SLAU445I 14.2.4.2.1, p. 400), and its chapter has no such note.
-macro_rules! timer_a_stopped {
-    (B, $ctl:expr, $body:expr) => { $body };
-    (A, $ctl:expr, $body:expr) => { $crate::hw_traits::timer_base::timer_stopped!($ctl, $body) };
-}
-pub(crate) use timer_a_stopped;
-
-// Mark Timer_B peripherals
-macro_rules! timer_b_marker {
-    (A, $TBx:ident) => {};
-    (B, $TBx:ident) => { impl crate::timer::TimerB for $TBx {} };
-}
-pub(crate) use timer_b_marker;
-
+// Implements `CCRn` for one capture/compare block. The methods that differ between Timer_A and Timer_B
+// (`set_ccrn`, `set_clld` and `clld_rd`) are passed in as `$specific` by `timer_a_impl!` and `timer_b_impl!`.
 macro_rules! ccrn_impl {
-    ($kind:ident, $TBx:ident, $tbxctl:ident, $CCRn:ident, $tbxcctln:ident, $tbxccrn:ident) => {
+    ($TBx:ident, $tbxctl:ident, $CCRn:ident, $tbxcctln:ident, $tbxccrn:ident, { $($specific:tt)* }) => {
         impl CCRn<$CCRn> for $TBx {
-            // TAxCCRn/TBxCCRn (SLAU445I Table 13-7, p. 388; SLAU445I Table 14-9, p. 413), written with a
-            // Timer_A stopped (SLAU445I 13.2.4.2, p. 376)
-            #[inline(always)]
-            fn set_ccrn(&self, count: u16) {
-                $crate::hw_traits::timer_base::timer_a_stopped!($kind, self.$tbxctl(), {
-                    self.$tbxccrn().write(|w| unsafe { w.bits(count) })
-                });
-            }
+            $($specific)*
 
             // TAxCCRn/TBxCCRn (SLAU445I Table 13-7, p. 388; SLAU445I Table 14-9, p. 413)
             #[inline(always)]
@@ -375,34 +339,20 @@ macro_rules! ccrn_impl {
                 // CCIS is bits 13..12 (SLAU445I Table 13-6, p. 386; SLAU445I Table 14-8, p. 411)
                 self.$tbxcctln().modify(|r, w| unsafe { w.bits(r.bits() ^ (1 << 12)) });
             }
-
-            // CLLD is a Timer_B field (SLAU445I Table 14-8, p. 411)
-            #[inline(always)]
-            fn set_clld(&self, clld: u8) {
-                $crate::hw_traits::timer_base::timer_b_field!($kind, self.$tbxcctln(), clld, clld);
-            }
-
-            // CLLD is bits 10-9 of TBxCCTLn (SLAU445I Table 14-8, p. 411)
-            #[inline(always)]
-            fn clld_rd(&self) -> u8 {
-                $crate::hw_traits::timer_base::timer_b_read!($kind, (self.$tbxcctln().read().bits() >> 9) as u8 & 0b11)
-            }
         }
     };
 }
 pub(crate) use ccrn_impl;
 
-// Implements the traits on a Timer_A or Timer_B. The registers are TAxCTL/TBxCTL, TAxEX0/TBxEX0, TAxIV/TBxIV,
-// TAxR/TBxR and the TAxCCTLn/TBxCCTLn and TAxCCRn/TBxCCRn pairs (SLAU445I Table 13-3, p. 383; SLAU445I
-// Table 14-5, p. 408). The field names differ: TACLR/TBCLR, TAIFG/TBIFG, TAIDEX/TBIDEX, TAIE/TBIE and
-// TASSEL/TBSSEL (SLAU445I Table 13-4, p. 384; SLAU445I Table 13-9, p. 389; SLAU445I Table 14-6, p. 409 to
-// p. 410; SLAU445I Table 14-11, p. 414).
+// Implements `Steal` and `TimerBase` on a Timer_A or Timer_B, for `timer_a_impl!` and `timer_b_impl!`, which
+// add the capture/compare blocks. The registers are TAxCTL/TBxCTL, TAxEX0/TBxEX0, TAxIV/TBxIV and TAxR/TBxR
+// (SLAU445I Table 13-3, p. 383; SLAU445I Table 14-5, p. 408). The field names differ: TACLR/TBCLR,
+// TAIFG/TBIFG, TAIDEX/TBIDEX, TAIE/TBIE and TASSEL/TBSSEL (SLAU445I Table 13-4, p. 384; SLAU445I Table 13-9,
+// p. 389; SLAU445I Table 14-6, p. 409 to p. 410; SLAU445I Table 14-11, p. 414).
 macro_rules! timer_base_impl {
     (
-        $kind:ident, // A for Timer_A, B for Timer_B
-        $TBx:ident, $tbx:ident, $tbxctl:ident, $tbxex:ident, $tbxiv:ident, $tbxr:ident, // Timer registers
-        $txclr:ident, $txifg:ident, $txidex:ident, $txie:ident, $txssel:ident, // Register field names (differ between TimerA and TimerB)
-        $([$CCRn:ident, $tbxcctln:ident, $tbxccrn:ident]),* // CCR registers
+        $TBx:ident, $tbxctl:ident, $tbxex:ident, $tbxiv:ident, $tbxr:ident, // Timer registers
+        $txclr:ident, $txifg:ident, $txidex:ident, $txie:ident, $txssel:ident // Register field names (differ between TimerA and TimerB)
     ) => {
         impl Steal for $TBx {
             #[inline(always)]
@@ -543,11 +493,6 @@ macro_rules! timer_base_impl {
                 self.$tbxr().read().bits()
             }
         }
-
-        // Timer_B only: CLLD and CNTL (SLAU445I 14.1.1, p. 391)
-        $crate::hw_traits::timer_base::timer_b_marker!($kind, $TBx);
-
-        $($crate::hw_traits::timer_base::ccrn_impl!($kind, $TBx, $tbxctl, $CCRn, $tbxcctln, $tbxccrn);)*
     };
 }
 pub(crate) use timer_base_impl;
