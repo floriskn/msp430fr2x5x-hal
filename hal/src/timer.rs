@@ -253,12 +253,33 @@ where
     sel: Tbssel,
     div: TimerDiv,
     ex_div: TimerExDiv,
-    cntl: u8,
-    tbclgrp: u8,
+    /// The Timer_B-only settings and the function that writes them. Only the methods that require
+    /// `T: TimerB` set this, so `write_regs` can apply it without that bound and Timer_A needs no no-ops.
+    timer_b: Option<(TimerBSettings, fn(&T, &TimerBSettings))>,
+    _pin_map: PhantomData<M>,
+}
+
+/// The settings of a [`TimerConfig`] that only a Timer_B has
+#[derive(Default, Clone, Copy)]
+struct TimerBSettings {
+    counter_length: CounterLength,
+    compare_latch_groups: CompareLatchGroups,
     /// The timer's TBxTRGSEL setter, and whether to select the pin (SLAU445I Table 1-26, p. 77; SLAU445I
     /// Table 1-31, p. 82)
     trgsel: Option<(fn(bool), bool)>,
-    _pin_map: PhantomData<M>,
+}
+
+impl TimerBSettings {
+    #[inline]
+    fn write_regs<T: TimerB>(timer: &T, settings: &Self) {
+        timer.set_cntl(settings.counter_length as u8);
+        timer.set_tbclgrp(settings.compare_latch_groups as u8);
+        // TBxTRGSEL: 0 = internal source (eCOMP), 1 = external source (TBxTRG pin) (SLAU445I Table 1-26,
+        // p. 77; SLAU445I Table 1-31, p. 82)
+        if let Some((set_trgsel, external)) = settings.trgsel {
+            set_trgsel(external);
+        }
+    }
 }
 
 impl<T, M> TimerConfig<T, M>
@@ -273,9 +294,7 @@ where
             sel,
             div: TimerDiv::_1,
             ex_div: TimerExDiv::_1,
-            cntl: CounterLength::_16Bit as u8,
-            tbclgrp: CompareLatchGroups::Independent as u8,
-            trgsel: None,
+            timer_b: None,
             _pin_map: PhantomData,
         }
     }
@@ -311,13 +330,10 @@ where
         // configuring the timer, set TBCLR bit").
         timer.reset();
         timer.set_tbidex(self.ex_div);
+        // A write of TBxCTL, so CNTL and TBCLGRP are back at 0 unless the Timer_B settings change them
         timer.config_clock(self.sel, self.div);
-        timer.set_cntl(self.cntl);
-        timer.set_tbclgrp(self.tbclgrp);
-        // TBxTRGSEL: 0 = internal source (eCOMP), 1 = external source (TBxTRG pin) (SLAU445I Table 1-26,
-        // p. 77; SLAU445I Table 1-31, p. 82)
-        if let Some((set_trgsel, external)) = self.trgsel {
-            set_trgsel(external);
+        if let Some((settings, write_timer_b_regs)) = &self.timer_b {
+            write_timer_b_regs(timer, settings);
         }
     }
 }
@@ -327,10 +343,19 @@ where
     T: TimerPeriph<M> + TimerB,
     M: PinMap,
 {
+    #[inline]
+    fn timer_b_settings(&mut self) -> &mut TimerBSettings {
+        let write_regs: fn(&T, &TimerBSettings) = TimerBSettings::write_regs::<T>;
+        &mut self.timer_b.get_or_insert((TimerBSettings::default(), write_regs)).0
+    }
+
     /// Set how many bits this Timer_B counts with (CNTL). In continuous mode it then counts up to 0xFF,
     /// 0x3FF, 0xFFF or 0xFFFF before it starts over (SLAU445I 14.2.1.1, p. 393; 14.2.3.2, p. 395).
     #[inline]
-    pub fn counter_length(self, length: CounterLength) -> Self { TimerConfig { cntl: length as u8, ..self } }
+    pub fn counter_length(mut self, length: CounterLength) -> Self {
+        self.timer_b_settings().counter_length = length;
+        self
+    }
 
     /// Group the compare latches of this Timer_B (TBCLGRP), so that new values in several capture/compare
     /// registers take effect together, for example the duty cycles of PWM outputs that must change in the
@@ -350,8 +375,9 @@ where
     ///
     /// Changed with the timer stopped, as SLAU445I 14.2.7, p. 407 lists TBCLGRP.
     #[inline]
-    pub fn compare_latch_groups(self, groups: CompareLatchGroups) -> Self {
-        TimerConfig { tbclgrp: groups as u8, ..self }
+    pub fn compare_latch_groups(mut self, groups: CompareLatchGroups) -> Self {
+        self.timer_b_settings().compare_latch_groups = groups;
+        self
     }
 }
 
@@ -362,13 +388,14 @@ where
 {
     /// Select what switches all outputs of this Timer_B to high impedance, see [`HighImpedanceTrigger`].
     #[inline]
-    pub fn high_impedance_trigger(self, trigger: HighImpedanceTrigger<T>) -> Self {
+    pub fn high_impedance_trigger(mut self, trigger: HighImpedanceTrigger<T>) -> Self {
         // TBxTRGSEL selects the comparator (0) or the pin (1) (SLAU445I Table 1-26, p. 77; SLAU445I
         // Table 1-31, p. 82; SLASEC4D Table 6-20, p. 76; SLASEO7C Table 9-17, p. 61). Selecting the pin
         // without putting it in its trigger function disables the trigger: only the selected TBOUTH pin
         // function triggers (SLAU445I 14.2.5, p. 401).
         let external = !matches!(trigger, HighImpedanceTrigger::Comparator);
-        TimerConfig { trgsel: Some((T::set_trgsel, external)), ..self }
+        self.timer_b_settings().trgsel = Some((T::set_trgsel, external));
+        self
     }
 }
 
