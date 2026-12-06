@@ -3,8 +3,9 @@
 //! Begin configuration by calling [`AdcConfig::new()`] or [`::default()`](AdcConfig::default()).
 //! Once fully configured an [`Adc`] will be returned.
 //!
-//! [`Adc`] can read from a channel by calling [`read_count()`](Adc::read_count()) to return an ADC count.
-//! Counts are `u16`, or `i16` if [`AdcConfig::signed()`] selected signed results (see [`ResultFormat`]).
+//! [`Adc`] can read from a channel by calling [`read_count()`](Adc::read_count()) to return an ADC count, an
+//! [`AdcCount`]. Its [`count()`](AdcCount::count()) is a `u16`, or an `i16` if [`AdcConfig::signed()`]
+//! selected signed results (see [`ResultFormat`]).
 //!
 //! The [`count_to_mv()`](Adc::count_to_mv()) method is available to convert an ADC count to a voltage in millivolts,
 //! given a reference voltage.
@@ -265,17 +266,25 @@ impl SamplingRate {
 /// ones.
 pub trait ResultFormat: sealed::SealedResultFormat {
     /// The type of a result: `u16` for [`Unsigned`], `i16` for [`Signed`]
-    type Count: Copy;
+    type Count: Copy + PartialEq + Eq + core::fmt::Debug;
     #[doc(hidden)]
     const ADCDF: bool;
     #[doc(hidden)]
     fn from_bits(bits: u16) -> Self::Count;
     #[doc(hidden)]
     fn to_bits(count: Self::Count) -> u16;
-    /// The unsigned count of `count`, for results of `resolution` bits
+    /// `count × ref_voltage_mv / 2^resolution`. `resolution` returns the number of result bits and 2^bits,
+    /// and is only called when it's needed. `in_range` says the count is below 2^bits, as every count read
+    /// from the ADC is.
     #[doc(hidden)]
-    fn to_unsigned(count: Self::Count, resolution: u8) -> u16;
+    fn to_mv(count: Self::Count, ref_voltage_mv: u16, in_range: bool, resolution: impl FnOnce() -> (u8, u16))
+        -> u16;
 }
+
+/// The high word of `a × b`, which is `b` times `a / 2^16`. Free on the MSP430: it's the upper register
+/// of the product, while a variable 32-bit shift is a loop.
+#[inline(always)]
+fn mul_high(a: u16, b: u16) -> u16 { ((a as u32 * b as u32) >> 16) as u16 }
 
 /// Typestate for unsigned, right-aligned results, as after reset: from 0 at VR- up to 255, 1023 or 4095
 /// at VR+ (SLAU445I 21.2.1, p. 541, and SLAU445I 21.3.4, p. 566)
@@ -289,6 +298,18 @@ pub struct Unsigned;
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Signed;
 
+/// A conversion result read from the ADC by [`Adc::read_count()`], [`Adc::get_result()`] or
+/// [`Adc::try_get_result()`]. It is never above the full-scale count, so [`Adc::count_to_mv()`] converts it
+/// without checking its range. [`count()`](AdcCount::count()) gives the number itself.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct AdcCount<FMT: ResultFormat = Unsigned>(FMT::Count);
+
+impl<FMT: ResultFormat> AdcCount<FMT> {
+    /// The count: a `u16` for [`Unsigned`] results, an `i16` for [`Signed`] ones
+    #[inline(always)]
+    pub fn count(self) -> FMT::Count { self.0 }
+}
+
 impl ResultFormat for Unsigned {
     type Count = u16;
     const ADCDF: bool = false;
@@ -297,7 +318,17 @@ impl ResultFormat for Unsigned {
     #[inline(always)]
     fn to_bits(count: u16) -> u16 { count }
     #[inline(always)]
-    fn to_unsigned(count: u16, _resolution: u8) -> u16 { count }
+    fn to_mv(count: u16, ref_voltage_mv: u16, in_range: bool, resolution: impl FnOnce() -> (u8, u16)) -> u16 {
+        let (bits, limit) = resolution();
+        if in_range || count < limit {
+            // count / 2^bits is (count << (16 - bits)) / 2^16. The shift only fits in 16 bits for a count
+            // below 2^bits.
+            mul_high(count << (16 - bits), ref_voltage_mv)
+        } else {
+            // A larger count, such as one corrected with the TLV gain and offset (SLAU445I 1.13.3.2)
+            ((count as u32 * ref_voltage_mv as u32) >> bits) as u16
+        }
+    }
 }
 
 impl ResultFormat for Signed {
@@ -307,10 +338,12 @@ impl ResultFormat for Signed {
     fn from_bits(bits: u16) -> i16 { bits as i16 }
     #[inline(always)]
     fn to_bits(count: i16) -> u16 { count as u16 }
-    // Right-aligned again, and offset by half the range (SLAU445I 21.3.5, p. 566)
+    // Every i16 is in range: the result is left-aligned already, and flipping the sign bit turns two's
+    // complement into an offset from VR-, as adding half the range does (SLAU445I 21.3.5, p. 566)
     #[inline(always)]
-    fn to_unsigned(count: i16, resolution: u8) -> u16 {
-        ((count >> (16 - resolution)) + (1 << (resolution - 1))) as u16
+    fn to_mv(count: i16, ref_voltage_mv: u16, _in_range: bool, _resolution: impl FnOnce() -> (u8, u16))
+        -> u16 {
+        mul_high(count as u16 ^ 0x8000, ref_voltage_mv)
     }
 }
 
@@ -747,7 +780,7 @@ impl<REF, FMT: ResultFormat> Adc<REF, FMT> {
     }
 
     /// Gets the latest ADC conversion result (ADCMEM0: SLAU445I 21.3.4, p. 566).
-    pub fn get_result(&self) -> FMT::Count { FMT::from_bits(self.adc_reg.adcmem0().read().bits()) }
+    pub fn get_result(&self) -> AdcCount<FMT> { AdcCount(FMT::from_bits(self.adc_reg.adcmem0().read().bits())) }
 
     /// Enables this ADC, ready to start conversions (ADCON: SLAU445I Table 21-3, p. 561).
     pub fn enable(&mut self) {
@@ -784,7 +817,7 @@ impl<REF, FMT: ResultFormat> Adc<REF, FMT> {
     ///
     /// A conversion that is still pending for another channel is finished first and its result
     /// discarded.
-    pub fn read_count<PIN>(&mut self, pin: &mut PIN) -> nb::Result<FMT::Count, Infallible>
+    pub fn read_count<PIN>(&mut self, pin: &mut PIN) -> nb::Result<AdcCount<FMT>, Infallible>
     where PIN: Channel<Adc, ID = u8> {
         if let Some(pending) = self.pending {
             if self.is_busy() {
@@ -815,16 +848,30 @@ impl<REF, FMT: ResultFormat> Adc<REF, FMT> {
     /// SLAU445I 21.2.1, p. 541, the reference voltage corresponds to a count of 256, 1024 or 4096. With an
     /// external negative reference, the result is the voltage above VR-. [`Signed`] counts are converted
     /// too.
-    pub fn count_to_mv(&self, count: FMT::Count, ref_voltage_mv: u16) -> u16 {
+    ///
+    /// For a count you calculated yourself, such as an average or one corrected with the TLV gain and
+    /// offset, use [`value_to_mv()`](Adc::value_to_mv()).
+    pub fn count_to_mv(&self, count: AdcCount<FMT>, ref_voltage_mv: u16) -> u16 {
+        FMT::to_mv(count.0, ref_voltage_mv, true, || self.resolution())
+    }
+
+    /// Convert a count you calculated yourself to a voltage value in millivolts, as
+    /// [`count_to_mv()`](Adc::count_to_mv()) does, such as an average or a count corrected with the TLV gain
+    /// and offset (SLAU445I 1.13.3.2). A count above the full-scale count converts to a voltage above the
+    /// reference.
+    pub fn value_to_mv(&self, count: FMT::Count, ref_voltage_mv: u16) -> u16 {
+        FMT::to_mv(count, ref_voltage_mv, false, || self.resolution())
+    }
+
+    /// The number of result bits and 2^bits (ADCRES: SLAU445I Table 21-5, p. 565)
+    fn resolution(&self) -> (u8, u16) {
         use crate::_pac::adc::adcctl2::Adcres;
-        let bits: u8 = match self.adc_reg.adcctl2().read().adcres().variant() {
-            Adcres::Adcres0 => 8,
-            Adcres::Adcres1 => 10,
-            Adcres::Adcres2 => 12,
-            Adcres::Adcres3 => 12, // Reserved, unreachable
-        };
-        let count = FMT::to_unsigned(count, bits);
-        ((count as u32 * ref_voltage_mv as u32) >> bits) as u16
+        match self.adc_reg.adcctl2().read().adcres().variant() {
+            Adcres::Adcres0 => (8, 256),
+            Adcres::Adcres1 => (10, 1024),
+            Adcres::Adcres2 => (12, 4096),
+            Adcres::Adcres3 => (12, 4096), // Reserved, unreachable
+        }
     }
 
     /// Begins a single ADC conversion if one isn't already underway, enabling the ADC in the process.
@@ -923,7 +970,7 @@ impl<REF, FMT: ResultFormat> Adc<REF, FMT> {
     ///
     /// Results that aren't read before the next one arrives are lost, see
     /// [`AdcInterruptFlags::Overflow`] (SLAU445I 21.2.7.10, p. 558).
-    pub fn try_get_result(&mut self) -> nb::Result<FMT::Count, Infallible> {
+    pub fn try_get_result(&mut self) -> nb::Result<AdcCount<FMT>, Infallible> {
         if self.adc_reg.adcifg().read().adcifg0().bit_is_clear() {
             return Err(nb::Error::WouldBlock);
         }
@@ -1017,6 +1064,8 @@ mod ehal02 {
         ///
         /// If the result is ready it is returned as an ADC count, otherwise returns `WouldBlock`
         #[inline(always)]
-        fn read(&mut self, pin: &mut PIN) -> nb::Result<FMT::Count, Self::Error> { self.read_count(pin) }
+        fn read(&mut self, pin: &mut PIN) -> nb::Result<FMT::Count, Self::Error> {
+            self.read_count(pin).map(AdcCount::count)
+        }
     }
 }

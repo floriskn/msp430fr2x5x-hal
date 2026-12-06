@@ -102,17 +102,17 @@ fn main() -> ! {
         // ADCSREFx = 000b: VR+ = AVCC
         adc = adc.with_reference(PositiveReference::Avcc, NegativeReference::Avss);
         let count = block!(adc.read_count(&mut input)).unwrap();
-        write!(tx, "AVCC: {} = {} mV, ", count, adc.count_to_mv(count, AVCC_MV)).ok();
+        write!(tx, "AVCC: {} = {} mV, ", count.count(), adc.count_to_mv(count, AVCC_MV)).ok();
 
         // ADCSREFx = 001b: VR+ = VREF, the internal reference
         adc = adc.with_reference(PositiveReference::Internal(&vref), NegativeReference::Avss);
         let count = block!(adc.read_count(&mut input)).unwrap();
-        write!(tx, "internal 2.5 V: {} = {} mV, ", count, adc.count_to_mv(count, VREF_MV)).ok();
+        write!(tx, "internal 2.5 V: {} = {} mV, ", count.count(), adc.count_to_mv(count, VREF_MV)).ok();
 
         // ADCSREFx = 010b: VR+ = VeREF+, through the reference buffer
         adc = adc.with_reference(PositiveReference::ExternalBuffered(&veref_plus), NegativeReference::Avss);
         let count = block!(adc.read_count(&mut input)).unwrap();
-        writeln!(tx, "VeREF+ 2.0 V: {} = {} mV\r", count, adc.count_to_mv(count, VEREF_MV)).ok();
+        writeln!(tx, "VeREF+ 2.0 V: {} = {} mV\r", count.count(), adc.count_to_mv(count, VEREF_MV)).ok();
 
         delay.delay_ms(1000);
     }

@@ -117,7 +117,7 @@ fn main() -> ! {
         for _ in 0..1000 {
             if let Ok(count) = adc.try_get_result() {
                 conversions += 1;
-                sum += count as u32;
+                sum += count.count() as u32;
             }
             delay.delay_ms(1);
         }
@@ -126,7 +126,7 @@ fn main() -> ! {
             writeln!(tx, "0 conversions\r").ok();
         } else {
             let average = (sum / conversions as u32) as u16;
-            writeln!(tx, "{} conversions, average {} mV\r", conversions, adc.count_to_mv(average, AVCC_MV)).ok();
+            writeln!(tx, "{} conversions, average {} mV\r", conversions, adc.value_to_mv(average, AVCC_MV)).ok();
         }
     }
 }

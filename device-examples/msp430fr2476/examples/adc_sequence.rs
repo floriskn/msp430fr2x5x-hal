@@ -111,10 +111,7 @@ fn main() -> ! {
 
     loop {
         adc.start_sequence(&mut a3, sequence);
-        let mut results = [0i16; 4];
-        for result in results.iter_mut() {
-            *result = block!(adc.try_get_result()).unwrap();
-        }
+        let results: [_; 4] = core::array::from_fn(|_| block!(adc.try_get_result()).unwrap());
         // A result that came before the one before it was read sets ADCOVIFG
         if adc.interrupt_flags().contains(AdcInterruptFlags::Overflow) {
             adc.clear_interrupt_flags(AdcInterruptFlags::Overflow);
@@ -122,7 +119,7 @@ fn main() -> ! {
         }
 
         for (channel, result) in (0..4).rev().zip(results) {
-            write!(tx, "A{}: {} = {} mV", channel, result, adc.count_to_mv(result, AVCC_MV)).ok();
+            write!(tx, "A{}: {} = {} mV", channel, result.count(), adc.count_to_mv(result, AVCC_MV)).ok();
             write!(tx, "{}", if channel == 0 { "\r\n" } else { ", " }).ok();
         }
         delay.delay_ms(1000);
